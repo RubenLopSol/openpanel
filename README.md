@@ -40,25 +40,25 @@ Openpanel is an open-source web and product analytics platform that combines the
 
 ## 📊 Analytics Platform Comparison
 
-| Feature                                | OpenPanel | Mixpanel | GA4       | Plausible |
-|----------------------------------------|-----------|----------|-----------|-----------|
-| ✅ Open-source                         | ✅         | ❌        | ❌        | ✅         |
-| 🧩 Self-hosting supported              | ✅         | ❌        | ❌        | ✅         |
-| 🔒 Cookieless by default               | ✅         | ❌        | ❌        | ✅         |
-| 🔁 Real-time dashboards                | ✅         | ✅        | ❌        | ✅         |
-| 🔍 Funnels & cohort analysis           | ✅         | ✅        | ✅*       | ✅***         |
-| 👤 User profiles & session history     | ✅         | ✅        | ❌        | ❌         |
-| 📈 Custom dashboards & charts          | ✅         | ✅        | ✅        | ❌         |
-| 💬 Event & funnel notifications        | ✅         | ✅        | ❌        | ❌         |
-| 🌍 GDPR-compliant tracking             | ✅         | ✅        | ❌**      | ✅         |
-| 📦 SDKs (Web, Swift, Kotlin, ReactNative) | ✅      | ✅        | ✅        | ❌         |
-| 💸 Transparent pricing                 | ✅         | ❌        | ✅*       | ✅         |
-| 🚀 Built for developers                | ✅         | ✅        | ❌        | ✅         |
-| 🔧 A/B testing & variant breakdowns    | ✅         | ✅        | ❌        | ❌         |
+| Feature                                   | OpenPanel | Mixpanel | GA4    | Plausible |
+| ----------------------------------------- | --------- | -------- | ------ | --------- |
+| ✅ Open-source                            | ✅        | ❌       | ❌     | ✅        |
+| 🧩 Self-hosting supported                 | ✅        | ❌       | ❌     | ✅        |
+| 🔒 Cookieless by default                  | ✅        | ❌       | ❌     | ✅        |
+| 🔁 Real-time dashboards                   | ✅        | ✅       | ❌     | ✅        |
+| 🔍 Funnels & cohort analysis              | ✅        | ✅       | ✅\*   | ✅\*\*\*  |
+| 👤 User profiles & session history        | ✅        | ✅       | ❌     | ❌        |
+| 📈 Custom dashboards & charts             | ✅        | ✅       | ✅     | ❌        |
+| 💬 Event & funnel notifications           | ✅        | ✅       | ❌     | ❌        |
+| 🌍 GDPR-compliant tracking                | ✅        | ✅       | ❌\*\* | ✅        |
+| 📦 SDKs (Web, Swift, Kotlin, ReactNative) | ✅        | ✅       | ✅     | ❌        |
+| 💸 Transparent pricing                    | ✅        | ❌       | ✅\*   | ✅        |
+| 🚀 Built for developers                   | ✅        | ✅       | ❌     | ✅        |
+| 🔧 A/B testing & variant breakdowns       | ✅        | ✅       | ❌     | ❌        |
 
-> ✅* GA4 has a free tier but often requires BigQuery (paid) for raw data access.  
+> ✅\* GA4 has a free tier but often requires BigQuery (paid) for raw data access.  
 > ❌** GA4 has faced GDPR bans in several EU countries due to data transfers to US-based servers.  
-> ✅*** Plausible has simple goals
+> ✅\*** Plausible has simple goals
 
 ## Stack
 
@@ -107,6 +107,10 @@ pnpm codegen
 pnpm migrate:deploy # once to setup the db
 pnpm dev
 ```
+
+---
+
+> This is a thesis fork of OpenPanel. CI/CD, GitOps manifests, and infra live at [RubenLopSol/Project-DevOps](https://github.com/RubenLopSol/Project-DevOps).
 
 You can now access the following:
 
