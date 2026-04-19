@@ -83,6 +83,10 @@ jobs:
         with:
           dockerfile: ${{ matrix.dockerfile }}
           failure-threshold: warning
+          # DL3008 (pin apt versions) is ignored because these Dockerfiles come
+          # from upstream OpenPanel. Pinning every apt package would diverge
+          # the fork too far from upstream to be worth the maintenance cost.
+          ignore: DL3008
 
   # ---------------------------------------------------------------------------
   # Job 2: Build, Scan, Publish
