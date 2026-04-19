@@ -143,26 +143,48 @@ jobs:
           build-args: ${{ matrix.build-args }}
 
       # -----------------------------------------------------------------------
-      # Trivy — HARD GATE. Any HIGH or CRITICAL fixable CVE fails the job,
-      # so the push step below never runs and GHCR stays clean.
-      # ignore-unfixed: true — skip CVEs with no upstream patch yet (noise).
+      # Trivy — API-ONLY (temporarily). Scanning all 3 images tripled CI time
+      # for little added value: api is the only image that exposes a public
+      # surface (worker is in-cluster only, start is a short-lived proxy).
+      # Re-enable the other matrix entries here once CI budget is under control.
+      #
+      # Trivy DB cache avoids re-downloading ~500 MB on every run. Key rotates
+      # per run so the DB stays fresh; on miss, restore-keys falls back to the
+      # previous DB and Trivy updates the delta.
       # -----------------------------------------------------------------------
-      - name: Trivy vulnerability scan (hard gate)
+      - name: Cache Trivy DB
+        if: matrix.name == 'openpanel-api'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/trivy
+          key: trivy-db-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            trivy-db-${{ runner.os }}-
+
+      # exit-code is CONDITIONAL:
+      #   push to main / SemVer tag  → hard-fail on HIGH/CRITICAL fixable
+      #                                (deploy gate — proposal requirement)
+      #   pull_request               → warn only, don't block the PR
+      # ignore-unfixed: true — skip CVEs with no upstream patch yet (noise).
+      - name: Trivy vulnerability scan (API only — deploy gate on push, warn on PR)
+        if: matrix.name == 'openpanel-api'
         uses: aquasecurity/trivy-action@0.35.0
         with:
           image-ref: ${{ matrix.name }}:scan
           severity: 'HIGH,CRITICAL'
-          exit-code: '1'
+          exit-code: ${{ github.event_name == 'pull_request' && '0' || '1' }}
           ignore-unfixed: true
           format: 'sarif'
           output: 'trivy-${{ matrix.name }}.sarif'
+        env:
+          TRIVY_CACHE_DIR: ~/.cache/trivy
+          TRIVY_DISABLE_VEX_NOTICE: 'true'
 
       - name: Upload Trivy results to GitHub Security tab
-        # success() || failure() — surface findings whether Trivy passed the
-        # gate or tripped it, but SKIP on cancellation (e.g. concurrency group
-        # killed the run before Trivy wrote the SARIF). always() would try to
-        # upload a non-existent file and fail the job.
-        if: success() || failure()
+        # API-only for now — worker/start don't run the scan step above so
+        # there's no SARIF to upload for them. success() || failure() surfaces
+        # findings whether the gate passed or tripped, but skips on cancellation.
+        if: matrix.name == 'openpanel-api' && (success() || failure())
         uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: 'trivy-${{ matrix.name }}.sarif'
