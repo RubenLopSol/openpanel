@@ -1,0 +1,76 @@
+version: 2
+
+# Dependabot opens a PR for each available dependency update. Review + merge.
+#
+# Scope (app fork only — the infra repo has its own dependabot.yml):
+#   github-actions — workflows in .github/workflows/*.yml
+#   npm            — pnpm monorepo (resolved from pnpm-workspace.yaml at root)
+#   docker         — base images in apps/{api,worker,start}/Dockerfile
+#
+# Terraform is NOT configured here — it lives in the Project-DevOps infra repo.
+
+updates:
+
+  # GitHub Actions — scans every "uses: action@version" in workflow files.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "chore(ci)"
+    labels:
+      - "dependencies"
+      - "ci"
+
+  # pnpm workspace — one root entry covers every packages/* and apps/*
+  # because Dependabot reads pnpm-workspace.yaml and resolves transitively.
+  # open-pull-requests-limit is raised because Node ecosystems churn fast.
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "chore(deps)"
+    labels:
+      - "dependencies"
+      - "npm"
+    open-pull-requests-limit: 10
+    groups:
+      # Group minor/patch bumps into a single PR per ecosystem to keep review
+      # overhead low; majors still get their own PR because they can break.
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  # Docker base images — one entry per Dockerfile. Dependabot reads the
+  # FROM line and proposes tag bumps (e.g. node:22.11 → node:22.12).
+  - package-ecosystem: "docker"
+    directory: "/apps/api"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "chore(docker-api)"
+    labels:
+      - "dependencies"
+      - "docker"
+
+  - package-ecosystem: "docker"
+    directory: "/apps/worker"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "chore(docker-worker)"
+    labels:
+      - "dependencies"
+      - "docker"
+
+  - package-ecosystem: "docker"
+    directory: "/apps/start"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "chore(docker-start)"
+    labels:
+      - "dependencies"
+      - "docker"
