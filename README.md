@@ -115,3 +115,7 @@ You can now access the following:
 - Bullboard (queue): http://localhost:9999
 - `pnpm dock:ch` to access clickhouse terminal
 - `pnpm dock:redis` to access redis terminal
+
+---
+
+> This is a thesis fork of OpenPanel. CI/CD, GitOps manifests, and infra live at [RubenLopSol/Project-DevOps](https://github.com/RubenLopSol/Project-DevOps).
