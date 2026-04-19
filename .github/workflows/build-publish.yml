@@ -148,7 +148,7 @@ jobs:
       # ignore-unfixed: true — skip CVEs with no upstream patch yet (noise).
       # -----------------------------------------------------------------------
       - name: Trivy vulnerability scan (hard gate)
-        uses: aquasecurity/trivy-action@0.24.0
+        uses: aquasecurity/trivy-action@0.35.0
         with:
           image-ref: ${{ matrix.name }}:scan
           severity: 'HIGH,CRITICAL'
