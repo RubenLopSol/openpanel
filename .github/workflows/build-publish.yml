@@ -158,8 +158,12 @@ jobs:
           output: 'trivy-${{ matrix.name }}.sarif'
 
       - name: Upload Trivy results to GitHub Security tab
-        if: always()   # surface findings even when Trivy failed the gate
-        uses: github/codeql-action/upload-sarif@v3
+        # success() || failure() — surface findings whether Trivy passed the
+        # gate or tripped it, but SKIP on cancellation (e.g. concurrency group
+        # killed the run before Trivy wrote the SARIF). always() would try to
+        # upload a non-existent file and fail the job.
+        if: success() || failure()
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: 'trivy-${{ matrix.name }}.sarif'
           category: 'trivy-${{ matrix.name }}'
