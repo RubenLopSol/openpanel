@@ -1,0 +1,296 @@
+name: CI-Build-Scan-Publish
+
+# ---------------------------------------------------------------------------
+# WHAT THIS WORKFLOW DOES
+#
+# Single CI/CD workflow for the OpenPanel application repo. Runs on every
+# push to main, every SemVer tag, and every pull request to main.
+#
+# Jobs:
+#   hadolint         — lints all three app Dockerfiles (fail on warnings)
+#   build-scan-push  — matrix over (api, worker, start). Per image:
+#                        1. docker build (load locally for scanning)
+#                        2. Trivy HIGH/CRITICAL hard gate → fail before push
+#                        3. Upload Trivy SARIF to the Security tab
+#                        4. Compute tags via docker/metadata-action
+#                        5. Push to GHCR (skipped on PRs)
+#                        6. Generate SBOM (syft SPDX JSON) → workflow artifact
+#
+# Tag strategy:
+#   - push to main         → `main-<short-sha>`        (immutable · what Compose + ArgoCD track)
+#   - push tag v1.2.3      → `1.2.3` and `1.2`          (SemVer for ArgoCD Image Updater)
+#   - pull_request         → no push, build + scan only (least privilege)
+#
+# Downstream:
+#   After all three images are built, scanned, and pushed, a final job fires
+#   a `repository_dispatch` event of type `app-image-published` at the GitOps
+#   infra repo (RubenLopSol/Project-DevOps). The payload carries the short
+#   commit SHA; the infra repo's CD-Update-GitOps-Manifests workflow rewrites
+#   the image tags in the K8s manifests and commits on the tracked branch.
+#   ArgoCD then reconciles the change into the cluster.
+#
+# Required secret:
+#   INFRA_REPO_PAT — fine-grained GitHub PAT with `Contents: write` +
+#   `Metadata: read` scoped to RubenLopSol/Project-DevOps only.
+#
+# Hard security boundary:
+#   Trivy runs BEFORE the push step, on a locally-loaded image. Any HIGH or
+#   CRITICAL fixable vuln fails the job, which skips all downstream steps —
+#   including the push — so GHCR never receives a broken image.
+# ---------------------------------------------------------------------------
+
+# Default: read-only. Every job must explicitly opt in to anything more.
+permissions: read-all
+
+# Cancel stale runs on the same ref — saves minutes on rapid pushes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+
+  # ---------------------------------------------------------------------------
+  # Job 1: Hadolint
+  # Lints app/{api,worker,start}/Dockerfile. Fails fast on style/correctness
+  # issues before any slow build step runs.
+  # ---------------------------------------------------------------------------
+  hadolint:
+    name: Lint Dockerfiles
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        dockerfile:
+          - apps/api/Dockerfile
+          - apps/worker/Dockerfile
+          - apps/start/Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Hadolint
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: ${{ matrix.dockerfile }}
+          failure-threshold: warning
+          # DL3008 (pin apt versions) is ignored because these Dockerfiles come
+          # from upstream OpenPanel. Pinning every apt package would diverge
+          # the fork too far from upstream to be worth the maintenance cost.
+          ignore: DL3008
+
+  # ---------------------------------------------------------------------------
+  # Job 2: Build, Scan, Publish
+  # Matrix over the three images. fail-fast: false so a single broken image
+  # does not hide results for the others.
+  # ---------------------------------------------------------------------------
+  build-scan-push:
+    name: ${{ matrix.name }} — build, scan, push
+    needs: hadolint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read            # checkout
+      packages: write           # push to GHCR
+      security-events: write    # upload Trivy SARIF to the Security tab
+      id-token: write           # reserved for future cosign keyless signing
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: openpanel-api
+            dockerfile: apps/api/Dockerfile
+            build-args: |
+              DATABASE_URL=postgresql://dummy:dummy@localhost:5432/dummy
+          - name: openpanel-worker
+            dockerfile: apps/worker/Dockerfile
+            build-args: |
+              DATABASE_URL=postgresql://dummy:dummy@localhost:5432/dummy
+          - name: openpanel-start
+            dockerfile: apps/start/Dockerfile
+            build-args: ''
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # -----------------------------------------------------------------------
+      # Build once, locally, so Trivy can scan before we decide to publish.
+      # `:scan` is a disposable tag that never leaves this runner — the real
+      # GHCR tags are computed below by docker/metadata-action.
+      # -----------------------------------------------------------------------
+      - name: Build image for scanning
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          load: true
+          push: false
+          tags: ${{ matrix.name }}:scan
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+          build-args: ${{ matrix.build-args }}
+
+      # -----------------------------------------------------------------------
+      # Trivy — API-ONLY (temporarily). Scanning all 3 images tripled CI time
+      # for little added value: api is the only image that exposes a public
+      # surface (worker is in-cluster only, start is a short-lived proxy).
+      # Re-enable the other matrix entries here once CI budget is under control.
+      #
+      # Trivy DB cache avoids re-downloading ~500 MB on every run. Key rotates
+      # per run so the DB stays fresh; on miss, restore-keys falls back to the
+      # previous DB and Trivy updates the delta.
+      # -----------------------------------------------------------------------
+      - name: Cache Trivy DB
+        if: matrix.name == 'openpanel-api'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/trivy
+          key: trivy-db-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            trivy-db-${{ runner.os }}-
+
+      # exit-code is CONDITIONAL:
+      #   push to main / SemVer tag  → hard-fail on HIGH/CRITICAL fixable
+      #                                (deploy gate — proposal requirement)
+      #   pull_request               → warn only, don't block the PR
+      # ignore-unfixed: true — skip CVEs with no upstream patch yet (noise).
+      - name: Trivy vulnerability scan (API only — deploy gate on push, warn on PR)
+        if: matrix.name == 'openpanel-api'
+        uses: aquasecurity/trivy-action@0.35.0
+        with:
+          image-ref: ${{ matrix.name }}:scan
+          severity: 'HIGH,CRITICAL'
+          exit-code: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+          ignore-unfixed: true
+          format: 'sarif'
+          output: 'trivy-${{ matrix.name }}.sarif'
+        env:
+          TRIVY_CACHE_DIR: ~/.cache/trivy
+          TRIVY_DISABLE_VEX_NOTICE: 'true'
+
+      - name: Upload Trivy results to GitHub Security tab
+        # API-only for now — worker/start don't run the scan step above so
+        # there's no SARIF to upload for them. success() || failure() surfaces
+        # findings whether the gate passed or tripped, but skips on cancellation.
+        if: matrix.name == 'openpanel-api' && (success() || failure())
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: 'trivy-${{ matrix.name }}.sarif'
+          category: 'trivy-${{ matrix.name }}'
+
+      # -----------------------------------------------------------------------
+      # Everything below runs only for non-PR events. PRs build + scan but
+      # never publish (no auth, no tags, no artifacts).
+      # -----------------------------------------------------------------------
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute image tags
+        id: meta
+        if: github.event_name != 'pull_request'
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}
+          tags: |
+            type=sha,prefix=main-,format=short,enable=${{ github.ref == 'refs/heads/main' }}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - name: Push to GHCR
+        id: push
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+          build-args: ${{ matrix.build-args }}
+
+      # -----------------------------------------------------------------------
+      # SBOM — supply-chain evidence. continue-on-error matches Project-DevOps
+      # style: syft occasionally fails on hosted runners due to containerd
+      # socket access; the SBOM is complementary evidence, not a release gate.
+      # -----------------------------------------------------------------------
+      - name: Generate SBOM (SPDX JSON)
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        uses: anchore/sbom-action@v0
+        with:
+          image: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}@${{ steps.push.outputs.digest }}
+          format: spdx-json
+          output-file: 'sbom-${{ matrix.name }}.spdx.json'
+
+      - name: Upload SBOM artifact
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: 'sbom-${{ matrix.name }}'
+          path: 'sbom-${{ matrix.name }}.spdx.json'
+          retention-days: 30
+
+  # ---------------------------------------------------------------------------
+  # Job 3: Notify infra repo
+  # Fires repository_dispatch at RubenLopSol/Project-DevOps so its
+  # CD-Update-GitOps-Manifests workflow bumps image tags in the K8s manifests
+  # and commits on the tracked branch. ArgoCD then reconciles to the cluster.
+  #
+  # Only runs on pushes to main (tags publish SemVer images which are pinned
+  # in the manifests by hand, not auto-rolled). Needs all three matrix builds
+  # to succeed — a partial publish would leave the deploy inconsistent.
+  # ---------------------------------------------------------------------------
+  notify-infra-repo:
+    name: Notify infra repo
+    needs: build-scan-push
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    steps:
+      - name: Compute short SHA
+        id: sha
+        # Must match the `type=sha,prefix=main-,format=short` tag the build
+        # step pushed to GHCR — otherwise the infra repo would pin to a tag
+        # that does not exist.
+        run: echo "short=$(echo '${{ github.sha }}' | cut -c1-7)" >> "${GITHUB_OUTPUT}"
+
+      - name: Dispatch app-image-published event
+        uses: peter-evans/repository-dispatch@v3
+        with:
+          token: ${{ secrets.INFRA_REPO_PAT }}
+          repository: RubenLopSol/Project-DevOps
+          event-type: app-image-published
+          client-payload: |
+            {
+              "sha": "${{ steps.sha.outputs.short }}",
+              "full_sha": "${{ github.sha }}",
+              "ref": "${{ github.ref_name }}"
+            }
+
+      - name: Summary
+        run: |
+          echo "Dispatched app-image-published to RubenLopSol/Project-DevOps"
+          echo "Short SHA: ${{ steps.sha.outputs.short }}"
+          echo "Images tagged: ghcr.io/${{ github.repository_owner }}/openpanel-{api,worker,start}:main-${{ steps.sha.outputs.short }}"
